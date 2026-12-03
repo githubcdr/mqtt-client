@@ -2,7 +2,7 @@
 //! authentication, TLS, subscriptions and Last Will & Testament.
 
 use crate::client::ClientCommand;
-use crate::config::{uuid_short, AppConfig, ConnectionProfile, SubscriptionRule};
+use crate::config::{uuid_short, AppConfig, ConnectionProfile, SubscriptionRule, ThemeMode};
 use crate::protocol::{MqttVersion, QoS};
 use crate::{ConnectionState, MqttApp};
 use eframe::egui::{self, RichText, ScrollArea, Ui};
@@ -317,6 +317,57 @@ impl MqttApp {
                             });
                         }
                     });
+
+                ui.add_space(6.0);
+                self.render_preferences_section(ui);
+            });
+    }
+
+    fn render_preferences_section(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new(RichText::new("Preferences").strong())
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Theme:");
+                    let mut theme_changed = false;
+                    egui::ComboBox::from_id_salt("prefs_theme_mode_select")
+                        .selected_text(self.config.theme.label())
+                        .width(108.0)
+                        .show_ui(ui, |ui| {
+                            for mode in [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light] {
+                                if ui
+                                    .selectable_value(&mut self.config.theme, mode, mode.label())
+                                    .changed()
+                                {
+                                    theme_changed = true;
+                                }
+                            }
+                        });
+                    if theme_changed {
+                        self.apply_theme(ui.ctx());
+                        self.inspector_cache = None;
+                        let _ = self.config.save_to_file(&AppConfig::default_config_path());
+                    }
+                });
+
+                ui.add_space(4.0);
+                let update_changed = ui
+                    .checkbox(
+                        &mut self.config.auto_update_enabled,
+                        "Check for updates on startup",
+                    )
+                    .changed();
+                if update_changed {
+                    self.config.auto_update_prompted = true;
+                    let _ = self.config.save_to_file(&AppConfig::default_config_path());
+                }
+
+                if let crate::ui::update_dialog::UpdateState::Available(info) = &self.update_state {
+                    let tag = info.tag_name.clone();
+                    if ui.button(format!("View Update ({})", tag)).clicked() {
+                        self.show_update_dialog = true;
+                    }
+                }
             });
     }
 
@@ -408,34 +459,6 @@ impl MqttApp {
                         self.new_sub_filter.clear();
                     }
                 });
-
-                ui.add_space(10.0);
-                egui::CollapsingHeader::new(RichText::new("Updates").strong())
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        let changed = ui
-                            .checkbox(
-                                &mut self.config.auto_update_enabled,
-                                "Check for updates on startup",
-                            )
-                            .changed();
-                        if changed {
-                            self.config.auto_update_prompted = true;
-                            let _ = self.config.save_to_file(&AppConfig::default_config_path());
-                        }
-
-                        if let crate::ui::update_dialog::UpdateState::Available(info) =
-                            &self.update_state
-                        {
-                            let tag = info.tag_name.clone();
-                            if ui
-                                .button(format!("View Update ({})", tag))
-                                .clicked()
-                            {
-                                self.show_update_dialog = true;
-                            }
-                        }
-                    });
             });
     }
 }

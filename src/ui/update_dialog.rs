@@ -70,7 +70,7 @@ impl MqttApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "You can change this anytime in the Connection Profiles sidebar.",
+                        "You can change this anytime under Preferences in the sidebar.",
                     )
                     .size(11.5)
                     .color(pal.text_muted),
