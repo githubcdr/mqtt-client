@@ -94,6 +94,24 @@ impl Default for ConnectionProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::System => "System",
+            ThemeMode::Dark => "Dark",
+            ThemeMode::Light => "Light",
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -106,6 +124,8 @@ pub struct AppConfig {
     pub auto_update_enabled: bool,
     #[serde(default)]
     pub auto_update_prompted: bool,
+    #[serde(default)]
+    pub theme: ThemeMode,
     pub profiles: Vec<ConnectionProfile>,
 }
 
@@ -162,46 +182,79 @@ impl Default for AppConfig {
             max_history_per_topic: 50,
             auto_update_enabled: true,
             auto_update_prompted: false,
+            theme: ThemeMode::System,
             profiles: vec![local, emqx_tls, mosquitto_tcp, mosquitto_tls],
         }
     }
 }
 
 impl AppConfig {
-    pub fn default_config_path() -> PathBuf {
-        #[cfg(target_os = "macos")]
-        {
-            let cwd_is_root = std::env::current_dir()
-                .map(|p| p == Path::new("/"))
-                .unwrap_or(true);
-            let in_app_bundle = std::env::current_exe()
-                .map(|p| p.to_string_lossy().contains(".app/Contents/MacOS"))
-                .unwrap_or(false);
-            if cwd_is_root || in_app_bundle {
-                if let Some(home) = std::env::var_os("HOME") {
-                    let dir = PathBuf::from(home)
-                        .join("Library")
-                        .join("Application Support")
-                        .join("mqtt-client");
-                    let _ = fs::create_dir_all(&dir);
-                    return dir.join("mqtt_profiles.toml");
-                }
+    /// Resolve the preferred user config directory using the XDG Base Directory
+    /// convention (`$XDG_CONFIG_HOME/mqtt-client` or `$HOME/.config/mqtt-client`,
+    /// with `%USERPROFILE%\.config\mqtt-client` on Windows).
+    fn xdg_config_dir() -> Option<PathBuf> {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return Some(PathBuf::from(xdg).join("mqtt-client"));
             }
         }
-        PathBuf::from("mqtt_profiles.toml")
+        if let Some(home) = std::env::var_os("HOME") {
+            if !home.is_empty() {
+                return Some(PathBuf::from(home).join(".config").join("mqtt-client"));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            if !profile.is_empty() {
+                return Some(PathBuf::from(profile).join(".config").join("mqtt-client"));
+            }
+        }
+        None
+    }
+
+    /// Fallback path in the directory of the running executable.
+    fn program_config_path() -> PathBuf {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|dir| dir.join("mqtt_profiles.toml")))
+            .unwrap_or_else(|| PathBuf::from("mqtt_profiles.toml"))
+    }
+
+    /// Preferred config path: XDG config dir in user homedir if available and
+    /// creatable, otherwise alongside the program executable.
+    pub fn default_config_path() -> PathBuf {
+        if let Some(dir) = Self::xdg_config_dir() {
+            if fs::create_dir_all(&dir).is_ok() {
+                return dir.join("mqtt_profiles.toml");
+            }
+        }
+        Self::program_config_path()
     }
 
     pub fn load_or_default() -> Self {
-        let path = Self::default_config_path();
-        if path.exists() {
-            if let Ok(cfg) = Self::load_from_file(&path) {
+        let primary = Self::default_config_path();
+        if primary.exists() {
+            if let Ok(cfg) = Self::load_from_file(&primary) {
                 if !cfg.profiles.is_empty() {
                     return cfg;
                 }
             }
         }
+
+        // Fall back to a config next to the program executable if the homedir
+        // config does not exist yet, and migrate it to the preferred location.
+        let fallback = Self::program_config_path();
+        if fallback != primary && fallback.exists() {
+            if let Ok(cfg) = Self::load_from_file(&fallback) {
+                if !cfg.profiles.is_empty() {
+                    let _ = cfg.save_to_file(&primary);
+                    return cfg;
+                }
+            }
+        }
+
         let cfg = Self::default();
-        let _ = cfg.save_to_file(&path);
+        let _ = cfg.save_to_file(&primary);
         cfg
     }
 
@@ -235,6 +288,12 @@ impl AppConfig {
         } else {
             toml::to_string_pretty(self).map_err(|e| format!("Failed to serialize TOML: {}", e))?
         };
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
 
         fs::write(path, serialized)
             .map_err(|e| format!("Failed to write {}: {}", path.display(), e))

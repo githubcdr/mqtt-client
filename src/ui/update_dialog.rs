@@ -1,7 +1,7 @@
 //! First-run auto-update consent dialog and update available/installer modal.
 
 use crate::config::AppConfig;
-use crate::ui::format_bytes;
+use crate::ui::{format_bytes, UiPalette};
 use crate::updater::{self, InstallOutcome, UpdateInfo, CURRENT_VERSION};
 use crate::MqttApp;
 use eframe::egui::{self, Align2, Color32, RichText, ScrollArea};
@@ -49,6 +49,7 @@ impl MqttApp {
             .min_width(430.0)
             .max_width(430.0)
             .show(ctx, |ui| {
+                let pal = UiPalette::from_ui(ui);
                 ui.add_space(4.0);
                 ui.label(
                     "MQTT Explorer RS can check GitHub Releases once on startup for newer versions.",
@@ -58,7 +59,7 @@ impl MqttApp {
                     RichText::new(
                         "When an update is found, a dialog will show the release changes and let you choose whether to install it.",
                     )
-                    .color(Color32::from_rgb(175, 185, 200)),
+                    .color(pal.text_secondary),
                 );
                 ui.add_space(12.0);
 
@@ -72,7 +73,7 @@ impl MqttApp {
                         "You can change this anytime in the Connection Profiles sidebar.",
                     )
                     .size(11.5)
-                    .color(Color32::from_rgb(140, 150, 168)),
+                    .color(pal.text_muted),
                 );
 
                 ui.add_space(14.0);
@@ -123,24 +124,25 @@ impl MqttApp {
             .min_width(520.0)
             .max_width(520.0)
             .show(ctx, |ui| {
+                let pal = UiPalette::from_ui(ui);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("v{}", CURRENT_VERSION))
                             .monospace()
-                            .color(Color32::from_rgb(160, 170, 185)),
+                            .color(pal.text_secondary),
                     );
-                    ui.label(RichText::new("->").color(Color32::from_rgb(120, 130, 145)));
+                    ui.label(RichText::new("->").color(pal.text_muted));
                     ui.label(
                         RichText::new(&info.tag_name)
                             .monospace()
                             .strong()
-                            .color(Color32::from_rgb(100, 230, 140)),
+                            .color(pal.accent_green),
                     );
                     if !info.published_at.is_empty() {
                         ui.label(
                             RichText::new(format!("({})", info.published_at))
-                                .color(Color32::from_rgb(140, 150, 168)),
+                                .color(pal.text_muted),
                         );
                     }
                 });
@@ -157,7 +159,7 @@ impl MqttApp {
                     ui.label(
                         RichText::new(format!("Package: {}{}", asset, size_txt))
                             .size(11.5)
-                            .color(Color32::from_rgb(145, 155, 172)),
+                            .color(pal.text_muted),
                     );
                 }
 
@@ -166,8 +168,8 @@ impl MqttApp {
                 ui.add_space(4.0);
 
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(15, 18, 24))
-                    .stroke(egui::Stroke::new(1.0, Color32::from_rgb(42, 48, 62)))
+                    .fill(pal.code_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.code_border))
                     .corner_radius(4.0)
                     .inner_margin(8.0)
                     .show(ui, |ui| {
@@ -181,7 +183,7 @@ impl MqttApp {
                                     RichText::new(&info.body)
                                         .monospace()
                                         .size(12.0)
-                                        .color(Color32::from_rgb(210, 218, 230)),
+                                        .color(pal.text_primary),
                                 );
                             });
                     });
@@ -253,7 +255,7 @@ impl MqttApp {
                     UpdateState::ReadyToRestart { outcome, .. } => {
                         ui.label(
                             RichText::new("Update installed successfully! Restart to apply.")
-                                .color(Color32::from_rgb(100, 230, 140))
+                                .color(pal.accent_green)
                                 .strong(),
                         );
                         ui.add_space(6.0);
@@ -273,7 +275,7 @@ impl MqttApp {
                     UpdateState::Error { message, .. } => {
                         ui.label(
                             RichText::new(format!("Update failed: {}", message))
-                                .color(Color32::from_rgb(255, 110, 110)),
+                                .color(pal.accent_red),
                         );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {

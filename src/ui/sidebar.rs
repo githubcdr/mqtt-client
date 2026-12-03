@@ -15,11 +15,12 @@ impl MqttApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button("Save")
-                    .on_hover_text("Save profiles to mqtt_profiles.toml")
+                    .on_hover_text("Save profiles to config file")
                     .clicked()
                 {
-                    match self.config.save_to_file(&AppConfig::default_config_path()) {
-                        Ok(_) => self.log("Saved profiles to mqtt_profiles.toml"),
+                    let path = AppConfig::default_config_path();
+                    match self.config.save_to_file(&path) {
+                        Ok(_) => self.log(format!("Saved profiles to {}", path.display())),
                         Err(e) => self.log(e),
                     }
                 }

@@ -56,8 +56,9 @@ impl MqttApp {
         });
 
         if self.publish_draft.show_v5_props {
+            let pal = crate::ui::UiPalette::from_ui(ui);
             egui::Frame::group(ui.style())
-                .fill(Color32::from_rgb(25, 30, 40))
+                .fill(pal.card_bg)
                 .show(ui, |ui| {
                     egui::Grid::new("pub_v5_props_grid")
                         .num_columns(4)

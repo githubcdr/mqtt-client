@@ -1,6 +1,7 @@
 //! Top status/connection bar and bottom event-log bar.
 
-use crate::ui::{draw_status_dot, format_bytes};
+use crate::config::{AppConfig, ThemeMode};
+use crate::ui::{draw_status_dot, format_bytes, UiPalette};
 use crate::{ConnectionState, MqttApp};
 use eframe::egui::{self, Color32, RichText, ScrollArea};
 
@@ -55,17 +56,18 @@ impl MqttApp {
                             }
                         });
 
+                    let pal = UiPalette::from_ui(ui);
                     let ver_label = self.current_profile().version.short_badge();
                     ui.label(
                         RichText::new(ver_label)
-                            .color(Color32::from_rgb(130, 200, 255))
+                            .color(pal.accent_blue)
                             .strong(),
                     );
 
                     if self.current_profile().tls.enabled {
                         ui.label(
                             RichText::new("TLS")
-                                .color(Color32::from_rgb(110, 230, 150))
+                                .color(pal.accent_green)
                                 .strong(),
                         );
                     }
@@ -107,15 +109,9 @@ impl MqttApp {
                     }
 
                     let (status_txt, status_col) = match self.conn_state {
-                        ConnectionState::Disconnected => {
-                            ("Disconnected", Color32::from_rgb(150, 155, 165))
-                        }
-                        ConnectionState::Connecting => {
-                            ("Connecting...", Color32::from_rgb(245, 190, 65))
-                        }
-                        ConnectionState::Connected => {
-                            ("Connected", Color32::from_rgb(75, 225, 120))
-                        }
+                        ConnectionState::Disconnected => ("Disconnected", pal.text_muted),
+                        ConnectionState::Connecting => ("Connecting...", pal.accent_amber),
+                        ConnectionState::Connected => ("Connected", pal.accent_green),
                     };
                     draw_status_dot(ui, 4.5, status_col);
                     ui.label(RichText::new(status_txt).color(status_col).strong());
@@ -132,6 +128,26 @@ impl MqttApp {
                     ));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut theme_changed = false;
+                        egui::ComboBox::from_id_salt("theme_mode_select")
+                            .selected_text(format!("Theme: {}", self.config.theme.label()))
+                            .width(108.0)
+                            .show_ui(ui, |ui| {
+                                for mode in [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light] {
+                                    if ui
+                                        .selectable_value(&mut self.config.theme, mode, mode.label())
+                                        .changed()
+                                    {
+                                        theme_changed = true;
+                                    }
+                                }
+                            });
+                        if theme_changed {
+                            self.apply_theme(ui.ctx());
+                            self.inspector_cache = None;
+                            let _ = self.config.save_to_file(&AppConfig::default_config_path());
+                        }
+
                         if ui
                             .button("+ Sample Data")
                             .on_hover_text(
@@ -164,6 +180,7 @@ impl MqttApp {
         }
 
         panel.show(ui, |ui| {
+            let pal = UiPalette::from_ui(ui);
             ui.horizontal(|ui| {
                 let toggle_txt = if self.show_logs {
                     "Hide Event Log"
@@ -179,7 +196,7 @@ impl MqttApp {
                         RichText::new(latest)
                             .monospace()
                             .size(11.5)
-                            .color(Color32::from_rgb(190, 198, 212)),
+                            .color(pal.text_secondary),
                     );
                 }
             });
@@ -194,11 +211,11 @@ impl MqttApp {
                         ui.set_min_width(ui.available_width());
                         for line in &self.logs {
                             let color = if line.contains("ERROR") || line.contains("rejected") {
-                                Color32::from_rgb(255, 110, 110)
+                                pal.accent_red
                             } else if line.contains("Connected") {
-                                Color32::from_rgb(100, 230, 140)
+                                pal.accent_green
                             } else {
-                                Color32::from_rgb(185, 192, 205)
+                                pal.text_secondary
                             };
                             ui.label(RichText::new(line).monospace().size(11.5).color(color));
                         }

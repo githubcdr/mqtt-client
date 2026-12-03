@@ -14,7 +14,7 @@ mod ui;
 mod updater;
 
 use client::{spawn_mqtt_session, ClientCommand, ClientEvent};
-use config::{AppConfig, ConnectionProfile};
+use config::{AppConfig, ConnectionProfile, ThemeMode};
 use eframe::egui::{self, Color32};
 use payload::{encode_publish_payload, PayloadFormat, PublishEncoding};
 use protocol::{Mqtt5Properties, MqttVersion, QoS};
@@ -124,6 +124,7 @@ struct InspectorCache {
     history_idx: usize,
     message_count: u64,
     format: PayloadFormat,
+    dark_mode: bool,
     formatted: payload::FormattedPayload,
     json_job: Option<egui::text::LayoutJob>,
     diff_lines: Option<Vec<tree::DiffLine>>,
@@ -170,14 +171,88 @@ pub(crate) struct MqttApp {
 }
 
 impl MqttApp {
+    fn configure_fonts(ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        const CANDIDATES: &[&str] = &[
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Supplemental/Verdana.ttf",
+            "/System/Library/Fonts/SFNS.ttf",
+        ];
+        #[cfg(target_os = "windows")]
+        const CANDIDATES: &[&str] = &[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ];
+        #[cfg(target_os = "linux")]
+        const CANDIDATES: &[&str] = &[
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        ];
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        const CANDIDATES: &[&str] = &[];
+
+        for path in CANDIDATES {
+            if let Ok(bytes) = std::fs::read(path) {
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "system_ui_regular".to_owned(),
+                    Arc::new(egui::FontData::from_owned(bytes)),
+                );
+                if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    family.insert(0, "system_ui_regular".to_owned());
+                }
+                ctx.set_fonts(fonts);
+                break;
+            }
+        }
+    }
+
+    fn configure_visuals(ctx: &egui::Context) {
+        let mut dark = egui::Visuals::dark();
+        dark.window_fill = Color32::from_rgb(18, 20, 26);
+        dark.panel_fill = Color32::from_rgb(22, 25, 32);
+        dark.faint_bg_color = Color32::from_rgb(28, 32, 42);
+        dark.extreme_bg_color = Color32::from_rgb(13, 15, 20);
+        dark.indent_has_left_vline = false;
+        ctx.set_visuals_of(egui::Theme::Dark, dark);
+
+        let mut light = egui::Visuals::light();
+        light.window_fill = Color32::from_rgb(248, 250, 253);
+        light.panel_fill = Color32::from_rgb(240, 243, 248);
+        light.faint_bg_color = Color32::from_rgb(230, 236, 244);
+        light.extreme_bg_color = Color32::from_rgb(255, 255, 255);
+        light.override_text_color = Some(Color32::from_rgb(18, 22, 30));
+        light.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(24, 30, 40);
+        light.widgets.noninteractive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(186, 195, 210));
+        light.widgets.inactive.fg_stroke.color = Color32::from_rgb(22, 28, 38);
+        light.widgets.inactive.bg_fill = Color32::from_rgb(226, 232, 242);
+        light.widgets.inactive.weak_bg_fill = Color32::from_rgb(226, 232, 242);
+        light.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(176, 186, 204));
+        light.widgets.hovered.bg_fill = Color32::from_rgb(210, 220, 235);
+        light.widgets.hovered.weak_bg_fill = Color32::from_rgb(210, 220, 235);
+        light.widgets.hovered.fg_stroke.color = Color32::from_rgb(10, 14, 22);
+        light.widgets.active.fg_stroke.color = Color32::from_rgb(10, 14, 22);
+        light.indent_has_left_vline = false;
+        ctx.set_visuals_of(egui::Theme::Light, light);
+    }
+
+    pub(crate) fn apply_theme(&self, ctx: &egui::Context) {
+        let pref = match self.config.theme {
+            ThemeMode::System => egui::ThemePreference::System,
+            ThemeMode::Dark => egui::ThemePreference::Dark,
+            ThemeMode::Light => egui::ThemePreference::Light,
+        };
+        ctx.set_theme(pref);
+    }
+
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = Color32::from_rgb(18, 20, 26);
-        visuals.panel_fill = Color32::from_rgb(22, 25, 32);
-        visuals.faint_bg_color = Color32::from_rgb(28, 32, 42);
-        visuals.extreme_bg_color = Color32::from_rgb(13, 15, 20);
-        visuals.indent_has_left_vline = false;
-        cc.egui_ctx.set_visuals(visuals);
+        Self::configure_fonts(&cc.egui_ctx);
+        Self::configure_visuals(&cc.egui_ctx);
 
         let config = AppConfig::load_or_default();
         let active_version = config
@@ -219,6 +294,7 @@ impl MqttApp {
             update_check_started: false,
             show_update_dialog: false,
         };
+        app.apply_theme(&cc.egui_ctx);
         app.log("Ready. Select a profile and click Connect, or click 'Sample Data' to preview.");
         if app.config.auto_update_prompted && app.config.auto_update_enabled {
             app.start_startup_update_check();

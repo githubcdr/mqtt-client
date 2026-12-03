@@ -2,7 +2,7 @@
 //! used by the inspector's History Chart tab.
 
 use crate::tree::RootTopicStat;
-use crate::ui::format_bytes;
+use crate::ui::{format_bytes, UiPalette};
 use crate::MqttApp;
 use eframe::egui::{
     self, Color32, FontFamily, FontId, Pos2, RichText, ScrollArea, Shape, Stroke, Ui,
@@ -34,23 +34,24 @@ impl MqttApp {
         .default_open(true)
         .open(Some(self.show_throughput_section))
         .show(ui, |ui| {
+            let pal = UiPalette::from_ui(ui);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!("{:.1} msg/s", mps))
                         .size(11.0)
-                        .color(Color32::from_rgb(180, 200, 220)),
+                        .color(pal.text_secondary),
                 );
                 ui.separator();
                 ui.label(
                     RichText::new(format!("Peak: {:.0}/m", peak_mpm))
                         .size(11.0)
-                        .color(Color32::from_rgb(145, 165, 185)),
+                        .color(pal.text_muted),
                 );
                 ui.separator();
                 ui.label(
                     RichText::new(format!("{}/min", format_bytes(bytes_60s)))
                         .size(11.0)
-                        .color(Color32::from_rgb(135, 205, 250)),
+                        .color(pal.accent_blue),
                 );
             });
             ui.add_space(4.0);
@@ -90,12 +91,13 @@ impl MqttApp {
 }
 
 fn render_root_topics_chart(ui: &mut Ui, stats: &[RootTopicStat], total_msgs: u64) {
+    let pal = UiPalette::from_ui(ui);
     if stats.is_empty() || total_msgs == 0 {
         ui.centered_and_justified(|ui| {
             ui.label(
                 RichText::new("No topic data yet — click '+ Sample Data' or connect to a broker")
                     .size(11.5)
-                    .color(Color32::from_rgb(130, 140, 155)),
+                    .color(pal.text_muted),
             );
         });
         return;
@@ -107,7 +109,7 @@ fn render_root_topics_chart(ui: &mut Ui, stats: &[RootTopicStat], total_msgs: u6
     let (bar_rect, bar_resp) =
         ui.allocate_exact_size(egui::vec2(full_w, 10.0), egui::Sense::hover());
     let bar_painter = ui.painter_at(bar_rect);
-    bar_painter.rect_filled(bar_rect, 4.0, Color32::from_rgb(24, 28, 38));
+    bar_painter.rect_filled(bar_rect, 4.0, pal.bar_track);
 
     let mut cur_x = bar_rect.left();
     let total_w = bar_rect.width();
@@ -174,9 +176,11 @@ fn render_root_topics_chart(ui: &mut Ui, stats: &[RootTopicStat], total_msgs: u6
 
                     // Subtle row background + hover highlight
                     let bg_col = if row_resp.hovered() {
-                        Color32::from_rgb(28, 34, 46)
+                        pal.hover_bg
+                    } else if i % 2 == 0 {
+                        pal.row_even
                     } else {
-                        Color32::from_rgb(19, 23, 31)
+                        pal.row_odd
                     };
                     p.rect_filled(row_rect, 4.0, bg_col);
 
@@ -189,10 +193,11 @@ fn render_root_topics_chart(ui: &mut Ui, stats: &[RootTopicStat], total_msgs: u6
                             row_rect.bottom(),
                         ),
                     );
+                    let fill_alpha = if pal.dark { 42 } else { 52 };
                     p.rect_filled(
                         fill_rect,
                         4.0,
-                        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 42),
+                        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), fill_alpha),
                     );
 
                     // Left color accent bar
@@ -212,14 +217,14 @@ fn render_root_topics_chart(ui: &mut Ui, stats: &[RootTopicStat], total_msgs: u6
                     let metrics_galley = p.layout_no_wrap(
                         metrics_str,
                         FontId::new(10.5, FontFamily::Monospace),
-                        Color32::from_rgb(175, 190, 210),
+                        pal.text_secondary,
                     );
                     let metrics_w = metrics_galley.size().x;
                     let metrics_pos = Pos2::new(
                         row_rect.right() - 8.0 - metrics_w,
                         row_rect.center().y - metrics_galley.size().y * 0.5,
                     );
-                    p.galley(metrics_pos, metrics_galley, Color32::WHITE);
+                    p.galley(metrics_pos, metrics_galley, pal.text_primary);
 
                     // Left-aligned root topic name, clipped cleanly before metrics_pos
                     let name_left = row_rect.left() + 10.0;
@@ -232,11 +237,11 @@ fn render_root_topics_chart(ui: &mut Ui, stats: &[RootTopicStat], total_msgs: u6
                     let name_galley = name_painter.layout_no_wrap(
                         s.name.clone(),
                         FontId::new(11.5, FontFamily::Monospace),
-                        Color32::from_rgb(230, 236, 248),
+                        pal.text_primary,
                     );
                     let name_pos =
                         Pos2::new(name_left, row_rect.center().y - name_galley.size().y * 0.5);
-                    name_painter.galley(name_pos, name_galley, Color32::WHITE);
+                    name_painter.galley(name_pos, name_galley, pal.text_primary);
 
                     if row_resp.hovered() {
                         row_resp.on_hover_text(format!(
@@ -253,15 +258,16 @@ fn render_root_topics_chart(ui: &mut Ui, stats: &[RootTopicStat], total_msgs: u6
 }
 
 fn render_throughput_bar_chart(ui: &mut Ui, series: &[(u64, u64)]) {
+    let pal = UiPalette::from_ui(ui);
     let desired = egui::vec2(ui.available_width(), ui.available_height().max(85.0));
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
-    painter.rect_filled(rect, 4.0, Color32::from_rgb(13, 16, 22));
+    painter.rect_filled(rect, 4.0, pal.code_bg);
     painter.rect_stroke(
         rect,
         4.0,
-        Stroke::new(1.0_f32, Color32::from_rgb(38, 46, 60)),
+        Stroke::new(1.0_f32, pal.code_border),
         egui::StrokeKind::Inside,
     );
 
@@ -278,7 +284,7 @@ fn render_throughput_bar_chart(ui: &mut Ui, series: &[(u64, u64)]) {
         let y = plot.top() + plot.height() * frac;
         painter.line_segment(
             [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
-            Stroke::new(1.0_f32, Color32::from_rgb(24, 30, 40)),
+            Stroke::new(1.0_f32, pal.grid_line),
         );
     }
 
@@ -299,11 +305,7 @@ fn render_throughput_bar_chart(ui: &mut Ui, series: &[(u64, u64)]) {
         );
 
         if bar_h > 0.0 {
-            painter.rect_filled(
-                bar_rect,
-                2.0,
-                Color32::from_rgba_unmultiplied(45, 195, 145, 175),
-            );
+            painter.rect_filled(bar_rect, 2.0, pal.chart_bar);
         }
 
         let cx = x_left + bar_w * 0.5;
@@ -312,10 +314,7 @@ fn render_throughput_bar_chart(ui: &mut Ui, series: &[(u64, u64)]) {
     }
 
     if line_pts.len() >= 2 {
-        painter.add(Shape::line(
-            line_pts,
-            Stroke::new(1.6_f32, Color32::from_rgb(80, 215, 255)),
-        ));
+        painter.add(Shape::line(line_pts, Stroke::new(1.6_f32, pal.chart_line)));
     }
 
     // X-axis time labels
@@ -324,21 +323,21 @@ fn render_throughput_bar_chart(ui: &mut Ui, series: &[(u64, u64)]) {
         egui::Align2::LEFT_BOTTOM,
         "-60s",
         FontId::new(10.0, FontFamily::Monospace),
-        Color32::from_rgb(125, 135, 152),
+        pal.text_muted,
     );
     painter.text(
         Pos2::new(plot.center().x, rect.bottom() - 2.0),
         egui::Align2::CENTER_BOTTOM,
         "-30s",
         FontId::new(10.0, FontFamily::Monospace),
-        Color32::from_rgb(125, 135, 152),
+        pal.text_muted,
     );
     painter.text(
         Pos2::new(plot.right(), rect.bottom() - 2.0),
         egui::Align2::RIGHT_BOTTOM,
         "Now",
         FontId::new(10.0, FontFamily::Monospace),
-        Color32::from_rgb(125, 135, 152),
+        pal.text_muted,
     );
 
     if resp.hovered() {
@@ -375,15 +374,16 @@ pub(crate) fn render_sparkline_chart(ui: &mut Ui, points: &[(f64, f64)]) {
     });
 
     ui.add_space(6.0);
+    let pal = UiPalette::from_ui(ui);
     let desired_size = egui::vec2(ui.available_width(), 160.0);
     let (rect, _resp) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
-    painter.rect_filled(rect, 4.0, Color32::from_rgb(15, 18, 24));
+    painter.rect_filled(rect, 4.0, pal.code_bg);
     painter.rect_stroke(
         rect,
         4.0,
-        Stroke::new(1.0_f32, Color32::from_rgb(45, 55, 70)),
+        Stroke::new(1.0_f32, pal.code_border),
         egui::StrokeKind::Inside,
     );
 
@@ -409,10 +409,10 @@ pub(crate) fn render_sparkline_chart(ui: &mut Ui, points: &[(f64, f64)]) {
 
     painter.add(egui::Shape::line(
         screen_pts.clone(),
-        Stroke::new(2.0_f32, Color32::from_rgb(85, 195, 255)),
+        Stroke::new(2.0_f32, pal.chart_line),
     ));
 
     for pt in screen_pts {
-        painter.circle_filled(pt, 3.0, Color32::from_rgb(130, 235, 170));
+        painter.circle_filled(pt, 3.0, pal.chart_dot);
     }
 }

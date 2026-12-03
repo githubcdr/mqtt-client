@@ -5,6 +5,7 @@ use crate::payload::{format_payload, PayloadFormat};
 use crate::tree::compute_payload_diff;
 use crate::tree::DiffTag;
 use crate::ui::charts::render_sparkline_chart;
+use crate::ui::UiPalette;
 use crate::{InspectorCache, InspectorTab, MqttApp};
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, ScrollArea, TextFormat, Ui};
 
@@ -83,6 +84,7 @@ impl MqttApp {
             return;
         };
 
+        let pal = UiPalette::from_ui(ui);
         ui.horizontal(|ui| {
             let max_topic_w = (ui.available_width() - 95.0).max(120.0);
             ui.add_sized(
@@ -92,7 +94,7 @@ impl MqttApp {
                         .monospace()
                         .strong()
                         .size(14.0)
-                        .color(Color32::from_rgb(130, 205, 255)),
+                        .color(pal.accent_blue),
                 )
                 .truncate(),
             )
@@ -127,14 +129,14 @@ impl MqttApp {
             ui.label(
                 RichText::new(msg.timestamp.format("%H:%M:%S%.3f").to_string())
                     .monospace()
-                    .color(Color32::from_rgb(180, 190, 205)),
+                    .color(pal.text_secondary),
             );
             ui.separator();
             ui.label(RichText::new(msg.qos.short_label()).strong());
             if msg.retain {
                 ui.label(
                     RichText::new("RETAINED")
-                        .color(Color32::from_rgb(245, 185, 75))
+                        .color(pal.accent_amber)
                         .strong(),
                 );
             }
@@ -168,12 +170,12 @@ impl MqttApp {
 
         if !msg.properties.is_empty() {
             egui::Frame::group(ui.style())
-                .fill(Color32::from_rgb(26, 32, 44))
+                .fill(pal.card_bg)
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new("MQTT v5 Properties:")
-                                .color(Color32::from_rgb(130, 200, 255))
+                                .color(pal.accent_blue)
                                 .strong()
                                 .size(11.5),
                         );
@@ -213,7 +215,7 @@ impl MqttApp {
                                 RichText::new(format!("[{}: {}]", k, v))
                                     .monospace()
                                     .size(11.5)
-                                    .color(Color32::from_rgb(175, 230, 175)),
+                                    .color(pal.accent_green),
                             );
                         }
                     });
@@ -255,12 +257,13 @@ impl MqttApp {
                 && c.history_idx == self.selected_history_idx
                 && c.message_count == total_topic_msgs
                 && c.format == self.payload_format
+                && c.dark_mode == pal.dark
         });
 
         if !cache_hit {
             let formatted = format_payload(&msg.payload, self.payload_format);
             let json_job = if formatted.is_json_highlightable {
-                Some(build_json_layout_job(&formatted.display_text))
+                Some(build_json_layout_job(&formatted.display_text, pal))
             } else {
                 None
             };
@@ -269,6 +272,7 @@ impl MqttApp {
                 history_idx: self.selected_history_idx,
                 message_count: total_topic_msgs,
                 format: self.payload_format,
+                dark_mode: pal.dark,
                 formatted,
                 json_job,
                 diff_lines: None,
@@ -313,7 +317,7 @@ impl MqttApp {
                                 formatted.detected_format.label()
                             ))
                             .size(11.5)
-                            .color(Color32::from_rgb(145, 165, 190)),
+                            .color(pal.text_muted),
                         );
                         if ui.small_button("Copy Formatted").clicked() {
                             ui.ctx().copy_text(formatted.display_text.clone());
@@ -328,7 +332,7 @@ impl MqttApp {
                                 RichText::new(&formatted.display_text)
                                     .monospace()
                                     .size(12.5)
-                                    .color(Color32::from_rgb(220, 228, 238)),
+                                    .color(pal.text_primary),
                             )
                             .selectable(true),
                         );
@@ -345,27 +349,15 @@ impl MqttApp {
                                 cur_ts, prev_ts
                             ))
                             .size(11.5)
-                            .color(Color32::from_rgb(155, 168, 185)),
+                            .color(pal.text_muted),
                         );
                         ui.add_space(4.0);
 
                         for line in diff_lines {
                             let (prefix, color, bg) = match line.tag {
-                                DiffTag::Equal => (
-                                    "  ",
-                                    Color32::from_rgb(195, 202, 215),
-                                    Color32::TRANSPARENT,
-                                ),
-                                DiffTag::Delete => (
-                                    "- ",
-                                    Color32::from_rgb(255, 130, 130),
-                                    Color32::from_rgba_unmultiplied(90, 25, 25, 90),
-                                ),
-                                DiffTag::Insert => (
-                                    "+ ",
-                                    Color32::from_rgb(125, 245, 150),
-                                    Color32::from_rgba_unmultiplied(25, 85, 40, 90),
-                                ),
+                                DiffTag::Equal => ("  ", pal.text_secondary, Color32::TRANSPARENT),
+                                DiffTag::Delete => ("- ", pal.diff_del_fg, pal.diff_del_bg),
+                                DiffTag::Insert => ("+ ", pal.diff_add_fg, pal.diff_add_bg),
                             };
                             egui::Frame::NONE.fill(bg).show(ui, |ui| {
                                 ui.label(
@@ -391,7 +383,7 @@ impl MqttApp {
 }
 
 /// Syntax-highlighted JSON builder using `egui::text::LayoutJob` (cached per message).
-fn build_json_layout_job(json_text: &str) -> egui::text::LayoutJob {
+fn build_json_layout_job(json_text: &str, pal: UiPalette) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let font_id = FontId::new(12.5, FontFamily::Monospace);
 
@@ -404,7 +396,7 @@ fn build_json_layout_job(json_text: &str) -> egui::text::LayoutJob {
                     0.0,
                     TextFormat {
                         font_id: font_id.clone(),
-                        color: Color32::from_rgb(130, 200, 255),
+                        color: pal.json_key,
                         ..Default::default()
                     },
                 );
@@ -413,20 +405,20 @@ fn build_json_layout_job(json_text: &str) -> egui::text::LayoutJob {
                     0.0,
                     TextFormat {
                         font_id: font_id.clone(),
-                        color: Color32::from_rgb(190, 195, 205),
+                        color: pal.json_punct,
                         ..Default::default()
                     },
                 );
                 let val_part = &right[1..];
                 let trimmed = val_part.trim().trim_end_matches(',');
                 let val_color = if trimmed.starts_with('"') {
-                    Color32::from_rgb(165, 230, 155)
+                    pal.json_string
                 } else if trimmed == "true" || trimmed == "false" {
-                    Color32::from_rgb(245, 175, 110)
+                    pal.json_bool
                 } else if trimmed == "null" {
-                    Color32::from_rgb(160, 160, 175)
+                    pal.text_muted
                 } else {
-                    Color32::from_rgb(235, 210, 120)
+                    pal.json_number
                 };
                 job.append(
                     val_part,
@@ -442,7 +434,7 @@ fn build_json_layout_job(json_text: &str) -> egui::text::LayoutJob {
                     0.0,
                     TextFormat {
                         font_id: font_id.clone(),
-                        color: Color32::WHITE,
+                        color: pal.text_primary,
                         ..Default::default()
                     },
                 );
@@ -454,7 +446,7 @@ fn build_json_layout_job(json_text: &str) -> egui::text::LayoutJob {
             0.0,
             TextFormat {
                 font_id: font_id.clone(),
-                color: Color32::from_rgb(205, 212, 224),
+                color: pal.text_primary,
                 ..Default::default()
             },
         );
@@ -463,7 +455,7 @@ fn build_json_layout_job(json_text: &str) -> egui::text::LayoutJob {
             0.0,
             TextFormat {
                 font_id: font_id.clone(),
-                color: Color32::WHITE,
+                color: pal.text_primary,
                 ..Default::default()
             },
         );

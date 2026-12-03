@@ -1,9 +1,9 @@
 //! Central topic tree explorer panel and recursive node rendering.
 
 use crate::tree::TopicNode;
-use crate::ui::draw_status_dot;
+use crate::ui::{draw_status_dot, UiPalette};
 use crate::MqttApp;
-use eframe::egui::{self, Color32, Pos2, RichText, ScrollArea, Shape, Stroke, Ui};
+use eframe::egui::{self, Pos2, RichText, ScrollArea, Shape, Stroke, Ui};
 use std::time::Instant;
 
 impl MqttApp {
@@ -42,12 +42,13 @@ impl MqttApp {
         ui.separator();
 
         if self.tree.root.children.is_empty() {
+            let pal = UiPalette::from_ui(ui);
             ui.vertical_centered(|ui| {
                 ui.add_space(60.0);
                 ui.label(
                     RichText::new("No MQTT messages in topic tree yet.")
                         .size(16.0)
-                        .color(Color32::from_rgb(140, 150, 168)),
+                        .color(pal.text_muted),
                 );
                 ui.add_space(8.0);
                 ui.label(
@@ -111,6 +112,7 @@ impl MqttApp {
             .unwrap_or(false);
 
         ui.horizontal(|ui| {
+            let pal = UiPalette::from_ui(ui);
             ui.add_space((depth as f32) * 16.0);
 
             if has_children {
@@ -122,15 +124,15 @@ impl MqttApp {
             }
 
             if recently_updated {
-                draw_status_dot(ui, 3.5, Color32::from_rgb(80, 240, 130));
+                draw_status_dot(ui, 3.5, pal.accent_green);
             }
 
             let seg_color = if is_selected {
-                Color32::from_rgb(255, 225, 110)
+                pal.selected_text
             } else if has_children {
-                Color32::from_rgb(135, 195, 255)
+                pal.accent_blue
             } else {
-                Color32::from_rgb(225, 232, 242)
+                pal.text_primary
             };
 
             let resp = ui.selectable_label(
@@ -154,7 +156,7 @@ impl MqttApp {
                         node.total_subtree_messages
                     ))
                     .size(11.0)
-                    .color(Color32::from_rgb(125, 135, 152)),
+                    .color(pal.text_muted),
                 );
             }
 
@@ -163,7 +165,7 @@ impl MqttApp {
                     ui.label(
                         RichText::new("RETAIN")
                             .size(10.0)
-                            .color(Color32::from_rgb(245, 185, 75))
+                            .color(pal.accent_amber)
                             .strong(),
                     );
                 }
@@ -171,7 +173,7 @@ impl MqttApp {
                     RichText::new(format!("= {}", latest.compact_preview))
                         .monospace()
                         .size(12.0)
-                        .color(Color32::from_rgb(165, 220, 175)),
+                        .color(pal.accent_green),
                 );
             }
         });
@@ -194,16 +196,16 @@ impl MqttApp {
 
 /// Paint a crisp clickable expand/collapse triangle for topic tree nodes.
 fn draw_chevron_button(ui: &mut Ui, expanded: bool) -> bool {
+    let pal = UiPalette::from_ui(ui);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
     if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, 3.0, Color32::from_rgb(42, 48, 62));
+        ui.painter().rect_filled(rect, 3.0, pal.hover_bg);
     }
     let c = rect.center();
     let color = if resp.hovered() {
-        Color32::from_rgb(230, 238, 250)
+        pal.text_primary
     } else {
-        Color32::from_rgb(160, 172, 192)
+        pal.text_muted
     };
     let pts = if expanded {
         vec![
