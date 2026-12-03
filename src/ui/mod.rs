@@ -7,6 +7,7 @@ mod inspector;
 mod publish;
 mod sidebar;
 mod tree_view;
+pub(crate) mod update_dialog;
 
 use crate::protocol::MqttVersion;
 use eframe::egui::{self, Color32, Ui};

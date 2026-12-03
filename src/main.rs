@@ -11,6 +11,7 @@ mod payload;
 mod protocol;
 mod tree;
 mod ui;
+mod updater;
 
 use client::{spawn_mqtt_session, ClientCommand, ClientEvent};
 use config::{AppConfig, ConnectionProfile};
@@ -23,6 +24,8 @@ use tokio::sync::mpsc;
 use tree::TopicTree;
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_artifacts();
+
     #[cfg(target_os = "linux")]
     {
         // Allow explicit registration without opening a window:
@@ -159,6 +162,11 @@ pub(crate) struct MqttApp {
     logs: VecDeque<String>,
     show_logs: bool,
     demo_counter: u64,
+
+    update_state: ui::update_dialog::UpdateState,
+    update_rx: Option<mpsc::UnboundedReceiver<updater::UpdateEvent>>,
+    update_check_started: bool,
+    show_update_dialog: bool,
 }
 
 impl MqttApp {
@@ -206,9 +214,125 @@ impl MqttApp {
             logs: VecDeque::new(),
             show_logs: false,
             demo_counter: 0,
+            update_state: ui::update_dialog::UpdateState::Idle,
+            update_rx: None,
+            update_check_started: false,
+            show_update_dialog: false,
         };
         app.log("Ready. Select a profile and click Connect, or click 'Sample Data' to preview.");
+        if app.config.auto_update_prompted && app.config.auto_update_enabled {
+            app.start_startup_update_check();
+        }
         app
+    }
+
+    pub(crate) fn start_startup_update_check(&mut self) {
+        if self.update_check_started {
+            return;
+        }
+        self.update_check_started = true;
+        self.update_state = ui::update_dialog::UpdateState::Checking;
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.update_rx = Some(rx);
+        updater::spawn_update_check(tx);
+    }
+
+    pub(crate) fn start_update_install(&mut self, info: updater::UpdateInfo) {
+        let total = info.asset_size;
+        self.update_state = ui::update_dialog::UpdateState::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.update_rx = Some(rx);
+        self.log(format!("Downloading update {}...", info.tag_name));
+        updater::spawn_update_install(info, tx);
+    }
+
+    fn poll_update_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(rx) = &mut self.update_rx {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                updater::UpdateEvent::CheckComplete(Ok(Some(info))) => {
+                    self.log(format!(
+                        "Update available: {} (current: v{})",
+                        info.tag_name,
+                        updater::CURRENT_VERSION
+                    ));
+                    self.update_state = ui::update_dialog::UpdateState::Available(info);
+                    self.show_update_dialog = true;
+                    self.update_rx = None;
+                }
+                updater::UpdateEvent::CheckComplete(Ok(None)) => {
+                    self.update_state = ui::update_dialog::UpdateState::Idle;
+                    self.update_rx = None;
+                }
+                updater::UpdateEvent::CheckComplete(Err(err)) => {
+                    self.log(format!("Update check skipped: {}", err));
+                    self.update_state = ui::update_dialog::UpdateState::Idle;
+                    self.update_rx = None;
+                }
+                updater::UpdateEvent::DownloadProgress { downloaded, total } => {
+                    if let ui::update_dialog::UpdateState::Downloading {
+                        downloaded: d,
+                        total: t,
+                        ..
+                    } = &mut self.update_state
+                    {
+                        *d = downloaded;
+                        if total.is_some() {
+                            *t = total;
+                        }
+                    }
+                }
+                updater::UpdateEvent::Installing => {
+                    if let ui::update_dialog::UpdateState::Downloading { info, .. } =
+                        &self.update_state
+                    {
+                        self.update_state =
+                            ui::update_dialog::UpdateState::Installing(info.clone());
+                    }
+                }
+                updater::UpdateEvent::InstallComplete(Ok(outcome)) => {
+                    let info = match &self.update_state {
+                        ui::update_dialog::UpdateState::Installing(info)
+                        | ui::update_dialog::UpdateState::Downloading { info, .. }
+                        | ui::update_dialog::UpdateState::Available(info) => info.clone(),
+                        _ => {
+                            self.update_rx = None;
+                            continue;
+                        }
+                    };
+                    self.log(format!(
+                        "Update {} installed. Click 'Restart Now' to apply.",
+                        info.tag_name
+                    ));
+                    self.update_state =
+                        ui::update_dialog::UpdateState::ReadyToRestart { info, outcome };
+                    self.update_rx = None;
+                }
+                updater::UpdateEvent::InstallComplete(Err(message)) => {
+                    let info = match &self.update_state {
+                        ui::update_dialog::UpdateState::Installing(info)
+                        | ui::update_dialog::UpdateState::Downloading { info, .. }
+                        | ui::update_dialog::UpdateState::Available(info) => info.clone(),
+                        _ => {
+                            self.update_rx = None;
+                            continue;
+                        }
+                    };
+                    self.log(format!("Update ERROR: {}", message));
+                    self.update_state = ui::update_dialog::UpdateState::Error { info, message };
+                    self.update_rx = None;
+                }
+            }
+        }
     }
 
     fn log(&mut self, msg: impl Into<String>) {
@@ -541,8 +665,15 @@ impl MqttApp {
 impl eframe::App for MqttApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_events();
+        self.poll_update_events();
 
-        if self.conn_state != ConnectionState::Disconnected {
+        let update_busy = matches!(
+            self.update_state,
+            ui::update_dialog::UpdateState::Checking
+                | ui::update_dialog::UpdateState::Downloading { .. }
+                | ui::update_dialog::UpdateState::Installing(_)
+        );
+        if self.conn_state != ConnectionState::Disconnected || update_busy {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -571,5 +702,7 @@ impl eframe::App for MqttApp {
         egui::CentralPanel::default().show(ui, |ui| {
             self.render_topic_tree_panel(ui);
         });
+
+        self.render_update_dialogs(ui.ctx());
     }
 }

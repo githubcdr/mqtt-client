@@ -407,6 +407,34 @@ impl MqttApp {
                         self.new_sub_filter.clear();
                     }
                 });
+
+                ui.add_space(10.0);
+                egui::CollapsingHeader::new(RichText::new("Updates").strong())
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let changed = ui
+                            .checkbox(
+                                &mut self.config.auto_update_enabled,
+                                "Check for updates on startup",
+                            )
+                            .changed();
+                        if changed {
+                            self.config.auto_update_prompted = true;
+                            let _ = self.config.save_to_file(&AppConfig::default_config_path());
+                        }
+
+                        if let crate::ui::update_dialog::UpdateState::Available(info) =
+                            &self.update_state
+                        {
+                            let tag = info.tag_name.clone();
+                            if ui
+                                .button(format!("View Update ({})", tag))
+                                .clicked()
+                            {
+                                self.show_update_dialog = true;
+                            }
+                        }
+                    });
             });
     }
 }

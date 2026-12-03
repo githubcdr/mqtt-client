@@ -94,10 +94,18 @@ impl Default for ConnectionProfile {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub selected_profile_idx: usize,
     pub max_history_per_topic: usize,
+    #[serde(default = "default_true")]
+    pub auto_update_enabled: bool,
+    #[serde(default)]
+    pub auto_update_prompted: bool,
     pub profiles: Vec<ConnectionProfile>,
 }
 
@@ -152,6 +160,8 @@ impl Default for AppConfig {
         Self {
             selected_profile_idx: 0,
             max_history_per_topic: 50,
+            auto_update_enabled: true,
+            auto_update_prompted: false,
             profiles: vec![local, emqx_tls, mosquitto_tcp, mosquitto_tls],
         }
     }
