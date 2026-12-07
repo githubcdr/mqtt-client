@@ -428,6 +428,72 @@ impl TopicTree {
         }
         Some(cur)
     }
+
+    /// Collect all topic paths under `full_path` (inclusive) whose latest message is retained.
+    pub fn collect_retained_topics(&self, full_path: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(node) = self.find_node(full_path) {
+            Self::collect_retained_recursive(node, &mut out);
+        }
+        out
+    }
+
+    fn collect_retained_recursive(node: &TopicNode, out: &mut Vec<String>) {
+        if node.latest_message().is_some_and(|m| m.retain) && !node.full_path.is_empty() {
+            out.push(node.full_path.clone());
+        }
+        for child in node.children.values() {
+            Self::collect_retained_recursive(child, out);
+        }
+    }
+
+    /// Remove a topic (and any nested sub-topics) from the tree, updating all
+    /// ancestor/tree counters and pruning empty ancestor folders.
+    /// Returns `(removed_topics, removed_messages)` if the node existed.
+    pub fn remove_topic(&mut self, full_path: &str) -> Option<(usize, u64)> {
+        if full_path.is_empty() {
+            return None;
+        }
+        let segments: Vec<&str> = full_path.split('/').collect();
+        let (removed_topics, removed_msgs, removed_bytes) =
+            Self::remove_from_node(&mut self.root, &segments, 0)?;
+
+        self.total_unique_topics = self.total_unique_topics.saturating_sub(removed_topics);
+        self.total_messages_received = self.total_messages_received.saturating_sub(removed_msgs);
+        self.total_bytes_received = self.total_bytes_received.saturating_sub(removed_bytes);
+
+        Some((removed_topics, removed_msgs))
+    }
+
+    fn remove_from_node(
+        node: &mut TopicNode,
+        segments: &[&str],
+        depth: usize,
+    ) -> Option<(usize, u64, u64)> {
+        let seg = segments.get(depth)?;
+        let (removed_topics, removed_msgs, removed_bytes) = if depth + 1 == segments.len() {
+            let removed = node.children.remove(*seg)?;
+            let own_topic = usize::from(removed.message_count > 0);
+            (
+                removed.total_subtree_topics + own_topic,
+                removed.total_subtree_messages,
+                removed.total_subtree_bytes,
+            )
+        } else {
+            let child = node.children.get_mut(*seg)?;
+            let stats = Self::remove_from_node(child, segments, depth + 1)?;
+            if child.children.is_empty() && child.message_count == 0 {
+                node.children.remove(*seg);
+            }
+            stats
+        };
+
+        node.total_subtree_topics = node.total_subtree_topics.saturating_sub(removed_topics);
+        node.total_subtree_messages = node.total_subtree_messages.saturating_sub(removed_msgs);
+        node.total_subtree_bytes = node.total_subtree_bytes.saturating_sub(removed_bytes);
+
+        Some((removed_topics, removed_msgs, removed_bytes))
+    }
 }
 
 /// Compute a line-by-line diff between two formatted payload strings.
@@ -449,4 +515,83 @@ pub fn compute_payload_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
         });
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_remove_leaf_prunes_empty_ancestors() {
+        let mut tree = TopicTree::new();
+        tree.insert_message(
+            "home/living/temp".into(),
+            b"21.5".to_vec(),
+            QoS::AtMostOnce,
+            false,
+            Mqtt5Properties::default(),
+            10,
+        );
+        tree.insert_message(
+            "home/kitchen/temp".into(),
+            b"22.0".to_vec(),
+            QoS::AtMostOnce,
+            true,
+            Mqtt5Properties::default(),
+            10,
+        );
+
+        assert_eq!(tree.total_unique_topics, 2);
+        assert_eq!(tree.total_messages_received, 2);
+        assert_eq!(
+            tree.collect_retained_topics("home"),
+            vec!["home/kitchen/temp".to_string()]
+        );
+
+        let removed = tree.remove_topic("home/living/temp");
+        assert_eq!(removed, Some((1, 1)));
+        assert!(tree.find_node("home/living/temp").is_none());
+        assert!(tree.find_node("home/living").is_none());
+        assert!(tree.find_node("home/kitchen/temp").is_some());
+        assert_eq!(tree.total_unique_topics, 1);
+        assert_eq!(tree.total_messages_received, 1);
+    }
+
+    #[test]
+    fn test_remove_subtree_and_keep_parent_with_messages() {
+        let mut tree = TopicTree::new();
+        tree.insert_message(
+            "sensors".into(),
+            b"root-msg".to_vec(),
+            QoS::AtMostOnce,
+            false,
+            Mqtt5Properties::default(),
+            10,
+        );
+        tree.insert_message(
+            "sensors/a/temp".into(),
+            b"10".to_vec(),
+            QoS::AtMostOnce,
+            false,
+            Mqtt5Properties::default(),
+            10,
+        );
+        tree.insert_message(
+            "sensors/a/hum".into(),
+            b"50".to_vec(),
+            QoS::AtMostOnce,
+            false,
+            Mqtt5Properties::default(),
+            10,
+        );
+
+        assert_eq!(tree.total_unique_topics, 3);
+        let removed = tree.remove_topic("sensors/a");
+        assert_eq!(removed, Some((2, 2)));
+        assert!(tree.find_node("sensors/a").is_none());
+        // `sensors` has its own message so it must remain.
+        assert!(tree.find_node("sensors").is_some());
+        assert_eq!(tree.total_unique_topics, 1);
+        assert_eq!(tree.total_messages_received, 1);
+    }
 }

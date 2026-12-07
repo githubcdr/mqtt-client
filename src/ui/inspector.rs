@@ -85,8 +85,9 @@ impl MqttApp {
         };
 
         let pal = UiPalette::from_ui(ui);
+        let mut clear_clicked = false;
         ui.horizontal(|ui| {
-            let max_topic_w = (ui.available_width() - 95.0).max(120.0);
+            let max_topic_w = (ui.available_width() - 150.0).max(100.0);
             ui.add_sized(
                 [max_topic_w, 18.0],
                 egui::Label::new(
@@ -102,7 +103,18 @@ impl MqttApp {
             if ui.small_button("Copy Topic").clicked() {
                 ui.ctx().copy_text(node.full_path.clone());
             }
+            if ui
+                .small_button("Clear")
+                .on_hover_text("Remove this topic (and any sub-topics) from the explorer")
+                .clicked()
+            {
+                clear_clicked = true;
+            }
         });
+        if clear_clicked {
+            self.clear_topic_local(&topic_path);
+            return;
+        }
 
         let hist_len = node.history.len();
         if hist_len == 0 {
