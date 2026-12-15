@@ -106,7 +106,10 @@ impl MqttApp {
                             .striped(false)
                             .show(ui, |ui| {
                                 ui.label("Profile Name:");
-                                ui.text_edit_singleline(&mut profile.name);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut profile.name)
+                                        .desired_width(160.0),
+                                );
                                 ui.end_row();
 
                                 ui.label("Protocol:");
@@ -132,7 +135,10 @@ impl MqttApp {
                                 ui.end_row();
 
                                 ui.label("Host:");
-                                ui.text_edit_singleline(&mut profile.host);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut profile.host)
+                                        .desired_width(160.0),
+                                );
                                 ui.end_row();
 
                                 ui.label("Port:");
@@ -192,7 +198,10 @@ impl MqttApp {
                         .spacing([8.0, 6.0])
                         .show(ui, |ui| {
                             ui.label("Username:");
-                            ui.text_edit_singleline(&mut profile.username);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut profile.username)
+                                    .desired_width(160.0),
+                            );
                             ui.end_row();
 
                             ui.label("Password:");

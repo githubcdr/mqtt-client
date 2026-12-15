@@ -8,14 +8,19 @@ use eframe::egui::{self, Color32, RichText, Ui};
 
 impl MqttApp {
     pub(crate) fn render_publish_drawer(&mut self, ui: &mut Ui) {
+        // The topic gets its own row with a flexible width so the drawer never
+        // demands more width than the (resizable) inspector panel provides —
+        // an overflowing row would inflate the panel's stored size every frame.
         ui.horizontal(|ui| {
             ui.label("Topic:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.publish_draft.topic)
                     .hint_text("sensors/temperature")
-                    .desired_width(220.0),
+                    .desired_width(f32::INFINITY),
             );
+        });
 
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("pub_qos_combo")
                 .width(70.0)
                 .selected_text(self.publish_draft.qos.short_label())
@@ -27,15 +32,17 @@ impl MqttApp {
 
             ui.checkbox(&mut self.publish_draft.retain, "Retain");
 
-            let pub_btn =
-                egui::Button::new(RichText::new("Publish").color(Color32::WHITE).strong())
-                    .fill(Color32::from_rgb(45, 115, 210));
-            if ui.add(pub_btn).clicked() {
-                self.execute_publish();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let pub_btn =
+                    egui::Button::new(RichText::new("Publish").color(Color32::WHITE).strong())
+                        .fill(Color32::from_rgb(45, 115, 210));
+                if ui.add(pub_btn).clicked() {
+                    self.execute_publish();
+                }
+            });
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Encode as:");
             egui::ComboBox::from_id_salt("pub_enc_combo")
                 .selected_text(self.publish_draft.encoding.label())

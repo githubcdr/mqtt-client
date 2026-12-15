@@ -30,8 +30,16 @@ impl MqttApp {
         } else {
             0.0_f32
         };
+        // The drawer grows a "Use Selected Topic" button row once a topic is
+        // selected (i.e. whenever messages are flowing). Reserve for it so the
+        // sections below do not overflow the panel's bottom edge.
+        let drawer_extra_row = if self.show_publish_drawer && self.selected_topic.is_some() {
+            32.0_f32
+        } else {
+            0.0_f32
+        };
         let inspector_h = if self.show_publish_drawer {
-            (upper_h - pub_h - 32.0).max(80.0)
+            (upper_h - pub_h - 32.0 - drawer_extra_row).max(80.0)
         } else {
             (upper_h - 28.0).max(80.0)
         };
