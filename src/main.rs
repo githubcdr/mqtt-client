@@ -13,7 +13,7 @@ mod tree;
 mod ui;
 mod updater;
 
-use client::{spawn_mqtt_session, ClientCommand, ClientEvent};
+use client::{spawn_mqtt_session, ClientCommand, ClientEvent, PublishCommand};
 use config::{AppConfig, ConnectionProfile, ThemeMode};
 use eframe::egui::{self, Color32};
 use payload::{encode_publish_payload, PayloadFormat, PublishEncoding};
@@ -150,7 +150,6 @@ pub(crate) struct MqttApp {
     search_filter: String,
     selected_topic: Option<String>,
     selected_history_idx: usize,
-    compare_history_idx: usize,
 
     inspector_tab: InspectorTab,
     payload_format: PayloadFormat,
@@ -278,7 +277,6 @@ impl MqttApp {
             search_filter: String::new(),
             selected_topic: None,
             selected_history_idx: 0,
-            compare_history_idx: 1,
             inspector_tab: InspectorTab::Payload,
             payload_format: PayloadFormat::Auto,
             inspector_cache: None,
@@ -294,6 +292,13 @@ impl MqttApp {
             update_check_started: false,
             show_update_dialog: false,
         };
+        // Normalize the profile list so `current_profile()` can never index
+        // an empty vec and the selected index always stays in range.
+        if app.config.profiles.is_empty() {
+            app.config.profiles.push(ConnectionProfile::default());
+        }
+        app.config.selected_profile_idx =
+            app.config.selected_profile_idx.min(app.config.profiles.len() - 1);
         app.apply_theme(&cc.egui_ctx);
         app.log("Ready. Select a profile and click Connect, or click 'Sample Data' to preview.");
         if app.config.auto_update_prompted && app.config.auto_update_enabled {
@@ -502,23 +507,17 @@ impl MqttApp {
                     }
                     self.log(detail);
                 }
-                ClientEvent::MessageReceived {
-                    topic,
-                    payload,
-                    qos,
-                    retain,
-                    properties,
-                } => {
+                ClientEvent::MessageReceived(msg) => {
                     if !self.paused {
                         if self.selected_topic.is_none() {
-                            self.selected_topic = Some(topic.clone());
+                            self.selected_topic = Some(msg.topic.clone());
                         }
                         self.tree.insert_message(
-                            topic,
-                            payload,
-                            qos,
-                            retain,
-                            properties,
+                            msg.topic,
+                            msg.payload,
+                            msg.qos,
+                            msg.retain,
+                            msg.properties,
                             self.config.max_history_per_topic,
                         );
                     }
@@ -553,16 +552,18 @@ impl MqttApp {
         let hum = 45.0 + ((step as f64 * 0.5).cos() * 6.0 * 10.0).round() / 10.0;
 
         // 1. Root topic: `sensors/...` (JSON telemetry with MQTT v5 properties + scalar)
-        let mut props = Mqtt5Properties::default();
-        props.content_type = Some("application/json".to_string());
-        props.response_topic = Some("sensors/factory/line-1/cmd-ack".to_string());
-        props.correlation_data = Some(format!("req-{:04}", step).into_bytes());
-        props.message_expiry_interval = Some(300);
-        props.payload_format_indicator = Some(1);
-        props.user_properties = vec![
-            ("firmware".to_string(), "v2.4.1".to_string()),
-            ("region".to_string(), "eu-central-1".to_string()),
-        ];
+        let props = Mqtt5Properties {
+            content_type: Some("application/json".to_string()),
+            response_topic: Some("sensors/factory/line-1/cmd-ack".to_string()),
+            correlation_data: Some(format!("req-{:04}", step).into_bytes()),
+            message_expiry_interval: Some(300),
+            payload_format_indicator: Some(1),
+            user_properties: vec![
+                ("firmware".to_string(), "v2.4.1".to_string()),
+                ("region".to_string(), "eu-central-1".to_string()),
+            ],
+            ..Default::default()
+        };
 
         let json_payload = format!(
             "{{\n  \"device\": \"line-1-env\",\n  \"sequence\": {},\n  \"temperature\": {:.1},\n  \"humidity\": {:.1},\n  \"status\": \"online\"\n}}",
@@ -708,13 +709,13 @@ impl MqttApp {
         let retain = self.publish_draft.retain;
 
         if let Some(tx) = &self.cmd_tx {
-            let _ = tx.send(ClientCommand::Publish {
+            let _ = tx.send(ClientCommand::Publish(Box::new(PublishCommand {
                 topic,
                 payload,
                 qos,
                 retain,
                 properties: props,
-            });
+            })));
         } else {
             let len = payload.len();
             self.tree.insert_message(

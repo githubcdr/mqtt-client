@@ -175,8 +175,8 @@ impl MqttApp {
                         format!("#{} of {}", self.selected_history_idx + 1, hist_len)
                     })
                     .show_ui(ui, |ui| {
-                        for i in 0..hist_len {
-                            let ts = node.history[i].timestamp.format("%H:%M:%S%.3f");
+                        for (i, hist_msg) in node.history.iter().enumerate() {
+                            let ts = hist_msg.timestamp.format("%H:%M:%S%.3f");
                             let lbl = if i == 0 {
                                 format!("Latest ({})", ts)
                             } else {

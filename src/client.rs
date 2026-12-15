@@ -16,21 +16,36 @@ use std::io::{self, BufReader, Cursor};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 
+/// Outbound publish request (boxed into its own struct so `ClientCommand`
+/// stays small: the channel moves whole enum values on every send).
+#[derive(Debug, Clone)]
+pub struct PublishCommand {
+    pub topic: String,
+    pub payload: Vec<u8>,
+    pub qos: QoS,
+    pub retain: bool,
+    pub properties: Mqtt5Properties,
+}
+
+/// Inbound message delivered by the broker.
+#[derive(Debug, Clone)]
+pub struct ReceivedMessage {
+    pub topic: String,
+    pub payload: Vec<u8>,
+    pub qos: QoS,
+    pub retain: bool,
+    pub properties: Mqtt5Properties,
+}
+
 #[derive(Debug, Clone)]
 pub enum ClientCommand {
-    Publish {
-        topic: String,
-        payload: Vec<u8>,
-        qos: QoS,
-        retain: bool,
-        properties: Mqtt5Properties,
-    },
+    Publish(Box<PublishCommand>),
     Subscribe {
         topic_filter: String,
         qos: QoS,
@@ -54,13 +69,7 @@ pub enum ClientEvent {
         assigned_client_id: Option<String>,
         server_keep_alive: Option<u16>,
     },
-    MessageReceived {
-        topic: String,
-        payload: Vec<u8>,
-        qos: QoS,
-        retain: bool,
-        properties: Mqtt5Properties,
-    },
+    MessageReceived(Box<ReceivedMessage>),
     MessagePublished {
         topic: String,
         bytes: usize,
@@ -311,9 +320,11 @@ async fn run_mqtt_loop(
     };
 
     // Build and send CONNECT packet
-    let mut connect_props = Mqtt5Properties::default();
-    connect_props.session_expiry_interval = profile.session_expiry_interval;
-    connect_props.receive_maximum = profile.receive_maximum;
+    let connect_props = Mqtt5Properties {
+        session_expiry_interval: profile.session_expiry_interval,
+        receive_maximum: profile.receive_maximum,
+        ..Default::default()
+    };
 
     let connect_params = ConnectParams {
         version,
@@ -358,6 +369,8 @@ async fn run_mqtt_loop(
     .map_err(|e| format!("Failed reading CONNACK: {}", e))?;
 
     let mut keep_alive_secs = profile.keep_alive_secs.max(5);
+    // Broker-advertised Topic Alias Maximum from CONNACK (0 = not advertised).
+    let topic_alias_max: u16;
     match connack {
         MqttPacket::ConnAck {
             session_present,
@@ -375,6 +388,7 @@ async fn run_mqtt_loop(
             if let Some(ska) = properties.server_keep_alive {
                 keep_alive_secs = ska.max(5);
             }
+            topic_alias_max = properties.topic_alias_maximum.unwrap_or(0);
             let _ = event_tx.send(ClientEvent::Connected {
                 session_present,
                 assigned_client_id: properties.assigned_client_identifier,
@@ -417,6 +431,19 @@ async fn run_mqtt_loop(
     let mut ping_interval = tokio::time::interval(Duration::from_secs(keep_alive_secs as u64));
     ping_interval.tick().await; // skip immediate tick
 
+    // Dead-broker detection: a half-open TCP connection (NAT expiry, laptop
+    // sleep, cable pull) accepts PINGREQ writes into the kernel buffer
+    // forever, so the session would otherwise stay "Connected" indefinitely.
+    // If no packet arrives for 2x the keep-alive, declare the broker gone.
+    let idle_limit = Duration::from_secs(
+        (keep_alive_secs as u64)
+            .saturating_mul(2)
+            .saturating_add(5),
+    );
+    let mut idle_timer = tokio::time::interval(idle_limit);
+    idle_timer.tick().await; // skip immediate first tick
+    let mut last_traffic = Instant::now();
+
     loop {
         tokio::select! {
             _ = ping_interval.tick() => {
@@ -426,9 +453,27 @@ async fn run_mqtt_loop(
                 }
             }
 
+            _ = idle_timer.tick() => {
+                let idle = last_traffic.elapsed();
+                if idle >= idle_limit {
+                    return Err(format!(
+                        "Broker went silent: no packets received for {}s (keep-alive {}s)",
+                        idle.as_secs(),
+                        keep_alive_secs
+                    ));
+                }
+            }
+
             cmd_opt = cmd_rx.recv() => {
                 match cmd_opt {
-                    Some(ClientCommand::Publish { topic, payload, qos, retain, properties }) => {
+                    Some(ClientCommand::Publish(boxed_cmd)) => {
+                        let PublishCommand {
+                            topic,
+                            payload,
+                            qos,
+                            retain,
+                            properties,
+                        } = *boxed_cmd;
                         let packet_id = if qos != QoS::AtMostOnce {
                             Some(alloc_packet_id(&mut next_packet_id))
                         } else {
@@ -492,14 +537,30 @@ async fn run_mqtt_loop(
 
             pkt_res = read_next_packet(&mut stream, version) => {
                 let pkt = pkt_res.map_err(|e| format!("Connection closed or read error: {}", e))?;
+                last_traffic = Instant::now();
                 match pkt {
                     MqttPacket::Publish(mut pub_pkt) => {
-                        // Resolve MQTT v5 Topic Alias if used
+                        // Resolve MQTT v5 Topic Alias if used (spec 3.3.2.3.2:
+                        // alias 0 deactivates the alias; exceeding the broker's
+                        // advertised Topic Alias Maximum is a protocol error).
                         if let Some(alias) = pub_pkt.properties.topic_alias {
-                            if !pub_pkt.topic.is_empty() {
-                                topic_aliases.insert(alias, pub_pkt.topic.clone());
-                            } else if let Some(existing) = topic_aliases.get(&alias) {
-                                pub_pkt.topic = existing.clone();
+                            if alias != 0 {
+                                if topic_alias_max > 0 && alias > topic_alias_max {
+                                    return Err(format!(
+                                        "Topic Alias {} exceeds broker maximum {}",
+                                        alias, topic_alias_max
+                                    ));
+                                }
+                                if !pub_pkt.topic.is_empty() {
+                                    topic_aliases.insert(alias, pub_pkt.topic.clone());
+                                } else if let Some(existing) = topic_aliases.get(&alias) {
+                                    pub_pkt.topic = existing.clone();
+                                } else {
+                                    return Err(format!(
+                                        "PUBLISH references unknown Topic Alias {}",
+                                        alias
+                                    ));
+                                }
                             }
                         }
 
@@ -529,13 +590,15 @@ async fn run_mqtt_loop(
                             }
                         }
 
-                        let _ = event_tx.send(ClientEvent::MessageReceived {
-                            topic: pub_pkt.topic,
-                            payload: pub_pkt.payload,
-                            qos: pub_pkt.qos,
-                            retain: pub_pkt.retain,
-                            properties: pub_pkt.properties,
-                        });
+                        let _ = event_tx.send(ClientEvent::MessageReceived(Box::new(
+                            ReceivedMessage {
+                                topic: pub_pkt.topic,
+                                payload: pub_pkt.payload,
+                                qos: pub_pkt.qos,
+                                retain: pub_pkt.retain,
+                                properties: pub_pkt.properties,
+                            },
+                        )));
                     }
 
                     MqttPacket::PubRec { packet_id, .. } => {

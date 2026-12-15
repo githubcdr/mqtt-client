@@ -65,8 +65,10 @@ impl MqttApp {
 
         ui.horizontal_wrapped(|ui| {
             if ui.button("+ New Profile").clicked() {
-                let mut p = ConnectionProfile::default();
-                p.name = format!("Broker {}", self.config.profiles.len() + 1);
+                let p = ConnectionProfile {
+                    name: format!("Broker {}", self.config.profiles.len() + 1),
+                    ..Default::default()
+                };
                 self.config.profiles.push(p);
                 self.config.selected_profile_idx = self.config.profiles.len() - 1;
             }
@@ -79,12 +81,14 @@ impl MqttApp {
                 self.config.selected_profile_idx = self.config.profiles.len() - 1;
             }
             if self.config.profiles.len() > 1 && ui.button("Delete").clicked() {
-                self.config
-                    .profiles
-                    .remove(self.config.selected_profile_idx);
-                if self.config.selected_profile_idx >= self.config.profiles.len() {
-                    self.config.selected_profile_idx = self.config.profiles.len() - 1;
-                }
+                // Clamp first: an imported config could carry an out-of-range
+                // selected index, which would otherwise panic `remove`.
+                let idx = self
+                    .config
+                    .selected_profile_idx
+                    .min(self.config.profiles.len() - 1);
+                self.config.profiles.remove(idx);
+                self.config.selected_profile_idx = idx.min(self.config.profiles.len() - 1);
             }
         });
 

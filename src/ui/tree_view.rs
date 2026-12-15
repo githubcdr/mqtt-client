@@ -1,6 +1,6 @@
 //! Central topic tree explorer panel and recursive node rendering.
 
-use crate::client::ClientCommand;
+use crate::client::{ClientCommand, PublishCommand};
 use crate::protocol::{Mqtt5Properties, QoS};
 use crate::tree::TopicNode;
 use crate::ui::{draw_status_dot, UiPalette};
@@ -37,13 +37,13 @@ impl MqttApp {
         let count = retained.len();
         if let Some(tx) = &self.cmd_tx {
             for topic in retained {
-                let _ = tx.send(ClientCommand::Publish {
+                let _ = tx.send(ClientCommand::Publish(Box::new(PublishCommand {
                     topic,
                     payload: Vec::new(),
                     qos: QoS::AtLeastOnce,
                     retain: true,
                     properties: Mqtt5Properties::default(),
-                });
+                })));
             }
         }
         self.clear_topic_local(topic_path);
@@ -165,7 +165,6 @@ impl MqttApp {
         if let Some(topic) = clicked_topic {
             self.selected_topic = Some(topic);
             self.selected_history_idx = 0;
-            self.compare_history_idx = 1;
         }
 
         if let Some(action) = pending_action {
@@ -248,18 +247,17 @@ impl MqttApp {
                     *pending_action = Some(TreeAction::ClearLocal(node.full_path.clone()));
                     ui.close();
                 }
-                if is_connected && has_retained {
-                    if ui
+                if is_connected
+                    && has_retained
+                    && ui
                         .button("Clear Retained on Broker")
                         .on_hover_text(
                             "Publish an empty retained message to remove retained state on the broker",
                         )
                         .clicked()
-                    {
-                        *pending_action =
-                            Some(TreeAction::ClearRetainedOnBroker(node.full_path.clone()));
-                        ui.close();
-                    }
+                {
+                    *pending_action = Some(TreeAction::ClearRetainedOnBroker(node.full_path.clone()));
+                    ui.close();
                 }
                 ui.separator();
                 if ui.button("Copy Topic").clicked() {

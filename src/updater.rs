@@ -18,6 +18,9 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/githubcdr/mqtt-client/releases/latest";
 const MAX_REDIRECTS: usize = 8;
+/// Safety cap on a single HTTP response body so a misbehaving server cannot
+/// grow the updater's memory without bound.
+const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
@@ -746,6 +749,13 @@ where
     let body = if is_chunked {
         read_chunked_body(stream, &mut leftover, on_progress).await?
     } else if let Some(expected) = content_length {
+        if expected > MAX_BODY_BYTES {
+            return Err(format!(
+                "Response body of {} bytes exceeds the {} MiB limit.",
+                expected,
+                MAX_BODY_BYTES / (1024 * 1024)
+            ));
+        }
         let mut body = Vec::with_capacity((expected as usize).min(32 * 1024 * 1024));
         body.extend_from_slice(&leftover);
         on_progress(body.len() as u64, Some(expected));
@@ -767,6 +777,9 @@ where
         on_progress(body.len() as u64, None);
         let mut buf = [0u8; 16384];
         loop {
+            if body.len() as u64 > MAX_BODY_BYTES {
+                return Err("Response body exceeds the 64 MiB limit.".to_string());
+            }
             let n = stream
                 .read(&mut buf)
                 .await
@@ -828,6 +841,10 @@ where
 
         if chunk_size == 0 {
             break;
+        }
+
+        if out.len() as u64 + chunk_size as u64 > MAX_BODY_BYTES {
+            return Err("Chunked response body exceeds the 64 MiB limit.".to_string());
         }
 
         // Wait until we have `chunk_size + 2` (data + trailing \r\n).

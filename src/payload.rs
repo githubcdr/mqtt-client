@@ -180,12 +180,11 @@ pub fn detect_best_format(bytes: &[u8]) -> PayloadFormat {
 
     if let Ok(s) = std::str::from_utf8(bytes) {
         let trimmed = s.trim();
-        if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+            && serde_json::from_str::<JsonValue>(trimmed).is_ok()
         {
-            if serde_json::from_str::<JsonValue>(trimmed).is_ok() {
-                return PayloadFormat::Json;
-            }
+            return PayloadFormat::Json;
         }
         // Check if printable UTF-8
         if s.chars()
@@ -197,16 +196,12 @@ pub fn detect_best_format(bytes: &[u8]) -> PayloadFormat {
 
     // Binary payload: check if valid MessagePack map/array
     let first = bytes[0];
-    if (0x81..=0x8f).contains(&first)
+    if ((0x81..=0x8f).contains(&first)
         || (0x91..=0x9f).contains(&first)
-        || first == 0xdc
-        || first == 0xdd
-        || first == 0xde
-        || first == 0xdf
+        || matches!(first, 0xdc..=0xdf))
+        && rmp_serde::from_slice::<JsonValue>(bytes).is_ok()
     {
-        if rmp_serde::from_slice::<JsonValue>(bytes).is_ok() {
-            return PayloadFormat::MessagePack;
-        }
+        return PayloadFormat::MessagePack;
     }
 
     // Check if valid Protobuf wire format
@@ -361,7 +356,7 @@ pub fn decode_protobuf_wire(bytes: &[u8], depth: usize) -> Result<JsonValue, Str
                 let (len, npos) = read_pb_varint(bytes, pos)?;
                 let len = len as usize;
                 pos = npos;
-                if pos + len > bytes.len() {
+                if len > bytes.len() - pos {
                     return Err("Length-delimited field exceeds buffer".to_string());
                 }
                 let slice = &bytes[pos..pos + len];
@@ -500,19 +495,29 @@ fn encode_json_to_protobuf_wire(val: &JsonValue) -> Result<Vec<u8>, String> {
     for (idx, (k, v)) in obj.iter().enumerate() {
         let num_str = k.strip_prefix("field_").unwrap_or(k);
         let field_num: u64 = num_str.parse().unwrap_or((idx + 1) as u64);
+        // Same valid range as the wire decoder (1 ..= 2^29 - 1); also keeps
+        // `field_num << 3` from overflowing on absurd user input.
+        if field_num == 0 || field_num > 536_870_911 {
+            return Err(format!(
+                "Protobuf field number out of range (1..536870911): {}",
+                field_num
+            ));
+        }
         match v {
             JsonValue::Bool(b) => {
-                write_pb_varint(&mut out, (field_num << 3) | 0);
+                // Wire type 0: varint
+                write_pb_varint(&mut out, field_num << 3);
                 write_pb_varint(&mut out, if *b { 1 } else { 0 });
             }
             JsonValue::Number(n) => {
                 if let Some(u) = n.as_u64() {
-                    write_pb_varint(&mut out, (field_num << 3) | 0);
+                    write_pb_varint(&mut out, field_num << 3);
                     write_pb_varint(&mut out, u);
                 } else if let Some(i) = n.as_i64() {
-                    write_pb_varint(&mut out, (field_num << 3) | 0);
+                    write_pb_varint(&mut out, field_num << 3);
                     write_pb_varint(&mut out, i as u64);
                 } else if let Some(f) = n.as_f64() {
+                    // Wire type 1: 64-bit fixed
                     write_pb_varint(&mut out, (field_num << 3) | 1);
                     out.extend_from_slice(&f.to_le_bytes());
                 }

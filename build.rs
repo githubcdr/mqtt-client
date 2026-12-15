@@ -2,6 +2,7 @@
 //! - Linux (`assets/icon.png` 512x512)
 //! - macOS (`assets/icon.icns` multi-res Apple Icon Image: 128x128, 256x256, 512x512)
 //! - Windows (`assets/icon.ico` multi-res Windows Icon: 16, 32, 48, 64, 256)
+//!
 //! And embeds the icon resource into the Windows executable when targeting Windows.
 
 use std::env;
@@ -194,7 +195,7 @@ fn append_res_record(
     out.extend_from_slice(&0u32.to_le_bytes()); // Version
     out.extend_from_slice(&0u32.to_le_bytes()); // Characteristics
     out.extend_from_slice(data);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
@@ -222,7 +223,7 @@ fn encode_ico_file(frames: &[&(usize, Vec<u8>)]) -> Vec<u8> {
         data_offset += len;
     }
 
-    for &(_, ref png) in frames {
+    for (_, png) in frames {
         out.extend_from_slice(png);
     }
     out

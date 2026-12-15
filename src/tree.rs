@@ -110,6 +110,21 @@ impl TopicNode {
     }
 }
 
+/// Tear down the child subtree iteratively. A single message on a topic with
+/// tens of thousands of `/`-separated segments makes the tree that deep, and
+/// the derived recursive drop would otherwise overflow the stack (e.g. on
+/// `TopicTree::clear()` after reconnecting).
+impl Drop for TopicNode {
+    fn drop(&mut self) {
+        let children = std::mem::take(&mut self.children);
+        let mut queue: Vec<TopicNode> = children.into_values().collect();
+        while let Some(mut node) = queue.pop() {
+            let kids = std::mem::take(&mut node.children);
+            queue.extend(kids.into_values());
+        }
+    }
+}
+
 /// Zero-allocation case-insensitive substring check for ASCII needles,
 /// falling back to `to_lowercase()` only for non-ASCII queries.
 fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
@@ -300,7 +315,7 @@ impl TopicTree {
             })
             .collect();
 
-        stats.sort_by(|a, b| b.messages.cmp(&a.messages));
+        stats.sort_by_key(|b| std::cmp::Reverse(b.messages));
         stats
     }
 
@@ -342,8 +357,6 @@ impl TopicTree {
         let is_new_topic = Self::insert_into_node(
             &mut self.root,
             &segments,
-            0,
-            String::new(),
             msg,
             payload_len,
             rel_secs,
@@ -356,65 +369,79 @@ impl TopicTree {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Insert one message along `segments`, creating intermediate nodes as
+    /// needed. Iterative rather than recursive so that a broker sending a
+    /// topic with tens of thousands of `/`-separated segments cannot
+    /// overflow the stack. Returns `true` when the leaf topic is new.
     fn insert_into_node(
-        node: &mut TopicNode,
+        root: &mut TopicNode,
         segments: &[&str],
-        depth: usize,
-        current_path: String,
         msg: TopicMessage,
         payload_len: u64,
         rel_secs: f64,
         now_instant: Instant,
         max_history: usize,
     ) -> bool {
+        // Pass 1: walk down the path, creating missing nodes.
+        let mut leaf_is_new = false;
+        let mut node: &mut TopicNode = root;
+        let mut current_path = String::new();
+        for (depth, seg) in segments.iter().enumerate() {
+            let next_path = if current_path.is_empty() && depth == 0 {
+                (*seg).to_string()
+            } else {
+                format!("{}/{}", current_path, seg)
+            };
+            let default_expanded = depth < 2;
+            let was_absent = !node.children.contains_key(*seg);
+            let child = node
+                .children
+                .entry((*seg).to_string())
+                .or_insert_with(|| {
+                    TopicNode::new((*seg).to_string(), next_path.clone(), default_expanded)
+                });
+            if was_absent && depth + 1 == segments.len() {
+                leaf_is_new = true;
+            }
+            current_path = next_path;
+            node = child;
+        }
+
+        // Pass 2: walk the path again, updating subtree counters on every
+        // node (including the leaf) and recording the message on the leaf.
+        // When the leaf topic is new, each node above it gains one subtree
+        // topic — matching the previous recursive implementation exactly.
+        let mut node = root;
+        for seg in segments {
+            node.total_subtree_messages += 1;
+            node.total_subtree_bytes += payload_len;
+            node.last_updated = Some(now_instant);
+            if leaf_is_new {
+                node.total_subtree_topics += 1;
+            }
+            node = node
+                .children
+                .get_mut(*seg)
+                .expect("topic path created in pass 1");
+        }
+
+        // Leaf node.
         node.total_subtree_messages += 1;
         node.total_subtree_bytes += payload_len;
         node.last_updated = Some(now_instant);
-
-        if depth == segments.len() {
-            let was_new = node.message_count == 0;
-            node.message_count += 1;
-            if let Some(val) = msg.numeric_value {
-                node.numeric_history.push_back((rel_secs, val));
-                while node.numeric_history.len() > 120 {
-                    node.numeric_history.pop_front();
-                }
+        node.message_count += 1;
+        if let Some(val) = msg.numeric_value {
+            node.numeric_history.push_back((rel_secs, val));
+            while node.numeric_history.len() > 120 {
+                node.numeric_history.pop_front();
             }
-            node.history.push_front(msg);
-            while node.history.len() > max_history {
-                node.history.pop_back();
-            }
-            return was_new;
+        }
+        node.history.push_front(msg);
+        while node.history.len() > max_history {
+            node.history.pop_back();
         }
 
-        let seg = segments[depth];
-        let next_path = if current_path.is_empty() && depth == 0 {
-            seg.to_string()
-        } else {
-            format!("{}/{}", current_path, seg)
-        };
-
-        let default_expanded = depth < 2;
-        let child = node.children.entry(seg.to_string()).or_insert_with(|| {
-            TopicNode::new(seg.to_string(), next_path.clone(), default_expanded)
-        });
-
-        let is_new = Self::insert_into_node(
-            child,
-            segments,
-            depth + 1,
-            next_path,
-            msg,
-            payload_len,
-            rel_secs,
-            now_instant,
-            max_history,
-        );
-        if is_new {
-            node.total_subtree_topics += 1;
-        }
-        is_new
+        leaf_is_new
     }
 
     pub fn find_node(&self, full_path: &str) -> Option<&TopicNode> {
@@ -555,6 +582,35 @@ mod tests {
         assert!(tree.find_node("home/kitchen/temp").is_some());
         assert_eq!(tree.total_unique_topics, 1);
         assert_eq!(tree.total_messages_received, 1);
+    }
+
+    #[test]
+    fn test_deep_topic_path_inserts_without_stack_overflow() {
+        // A pathological broker topic with tens of thousands of segments must
+        // not overflow the stack (the insert path is iterative) and repeated
+        // messages on the same deep topic count as one unique topic.
+        let mut tree = TopicTree::new();
+        let deep_topic: String = (0..50_000)
+            .map(|i| format!("s{}", i))
+            .collect::<Vec<_>>()
+            .join("/");
+        for _ in 0..2 {
+            tree.insert_message(
+                deep_topic.clone(),
+                b"7".to_vec(),
+                QoS::AtMostOnce,
+                false,
+                Mqtt5Properties::default(),
+                10,
+            );
+        }
+        assert_eq!(tree.total_unique_topics, 1);
+        assert_eq!(tree.total_messages_received, 2);
+        let node = tree.find_node(&deep_topic).expect("deep node exists");
+        assert_eq!(node.message_count, 2);
+        // Root subtree counters must track the full path (topic counted once).
+        assert_eq!(tree.root.total_subtree_messages, 2);
+        assert_eq!(tree.root.total_subtree_topics, 1);
     }
 
     #[test]

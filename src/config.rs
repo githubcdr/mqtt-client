@@ -234,9 +234,14 @@ impl AppConfig {
     pub fn load_or_default() -> Self {
         let primary = Self::default_config_path();
         if primary.exists() {
-            if let Ok(cfg) = Self::load_from_file(&primary) {
-                if !cfg.profiles.is_empty() {
-                    return cfg;
+            match Self::load_from_file(&primary) {
+                Ok(cfg) if !cfg.profiles.is_empty() => return cfg,
+                Ok(_) => {} // parsed but empty: fall through to defaults below
+                Err(_) => {
+                    // Keep the unparseable file instead of silently
+                    // overwriting the user's config with defaults.
+                    let backup = primary.with_extension("corrupt.bak");
+                    let _ = fs::rename(&primary, &backup);
                 }
             }
         }
@@ -295,8 +300,15 @@ impl AppConfig {
             }
         }
 
-        fs::write(path, serialized)
-            .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
+        // Write via a temporary file + atomic rename so a crash or full disk
+        // mid-write can never leave a truncated config behind.
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, &serialized)
+            .map_err(|e| format!("Failed to write {}: {}", tmp.display(), e))?;
+        fs::rename(&tmp, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("Failed to write {}: {}", path.display(), e)
+        })
     }
 }
 

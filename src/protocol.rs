@@ -48,6 +48,7 @@ impl fmt::Display for MqttVersion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::enum_variant_names)] // MQTT spec terminology: AtMostOnce / AtLeastOnce / ExactlyOnce
 pub enum QoS {
     AtMostOnce = 0,
     AtLeastOnce = 1,
@@ -119,9 +120,19 @@ impl Mqtt5Properties {
             && self.server_keep_alive.is_none()
             && self.authentication_method.is_none()
             && self.authentication_data.is_none()
+            && self.request_problem_information.is_none()
+            && self.will_delay_interval.is_none()
+            && self.request_response_information.is_none()
+            && self.response_information.is_none()
+            && self.server_reference.is_none()
             && self.reason_string.is_none()
+            && self.receive_maximum.is_none()
+            && self.topic_alias_maximum.is_none()
             && self.topic_alias.is_none()
+            && self.maximum_qos.is_none()
+            && self.retain_available.is_none()
             && self.user_properties.is_empty()
+            && self.maximum_packet_size.is_none()
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -188,7 +199,7 @@ impl Mqtt5Properties {
             write_mqtt_string(&mut buf, s);
         }
         if let Some(ref s) = self.server_reference {
-            buf.push(0x1C);
+            buf.push(0x1B);
             write_mqtt_string(&mut buf, s);
         }
         if let Some(ref s) = self.reason_string {
@@ -206,6 +217,14 @@ impl Mqtt5Properties {
         if let Some(v) = self.topic_alias {
             buf.push(0x23);
             buf.extend_from_slice(&v.to_be_bytes());
+        }
+        if let Some(v) = self.maximum_qos {
+            buf.push(0x24);
+            buf.push(v);
+        }
+        if let Some(v) = self.retain_available {
+            buf.push(0x25);
+            buf.push(v);
         }
         for (k, v) in &self.user_properties {
             if !k.is_empty() || !v.is_empty() {
@@ -259,7 +278,7 @@ impl Mqtt5Properties {
                 0x18 => props.will_delay_interval = Some(read_u32(cur)?),
                 0x19 => props.request_response_information = Some(read_u8(cur)?),
                 0x1A => props.response_information = Some(read_mqtt_string(cur)?),
-                0x1C => props.server_reference = Some(read_mqtt_string(cur)?),
+                0x1B => props.server_reference = Some(read_mqtt_string(cur)?),
                 0x1F => props.reason_string = Some(read_mqtt_string(cur)?),
                 0x21 => props.receive_maximum = Some(read_u16(cur)?),
                 0x22 => props.topic_alias_maximum = Some(read_u16(cur)?),
@@ -272,7 +291,7 @@ impl Mqtt5Properties {
                     props.user_properties.push((k, v));
                 }
                 0x27 => props.maximum_packet_size = Some(read_u32(cur)?),
-                0x28 | 0x29 | 0x2A => {
+                0x28..=0x2A => {
                     let _ = read_u8(cur)?;
                 }
                 unknown => {
@@ -875,14 +894,14 @@ mod tests {
 
     #[test]
     fn test_mqtt_v5_publish_roundtrip() {
-        let mut props = Mqtt5Properties::default();
-        props.content_type = Some("application/json".to_string());
-        props.response_topic = Some("reply/topic".to_string());
-        props.correlation_data = Some(vec![0xDE, 0xAD, 0xBE, 0xEF]);
-        props.message_expiry_interval = Some(3600);
-        props
-            .user_properties
-            .push(("region".to_string(), "eu-central-1".to_string()));
+        let props = Mqtt5Properties {
+            content_type: Some("application/json".to_string()),
+            response_topic: Some("reply/topic".to_string()),
+            correlation_data: Some(vec![0xDE, 0xAD, 0xBE, 0xEF]),
+            message_expiry_interval: Some(3600),
+            user_properties: vec![("region".to_string(), "eu-central-1".to_string())],
+            ..Default::default()
+        };
 
         let publish = PublishPacket {
             dup: false,
@@ -930,5 +949,61 @@ mod tests {
             }
             _ => panic!("Expected Publish packet"),
         }
+    }
+
+    #[test]
+    fn test_mqtt_v5_server_reference_property_id() {
+        // MQTT 5.0 spec assigns Server Reference the identifier 0x1B.
+        let props = Mqtt5Properties {
+            server_reference: Some("broker42.example.com:1883".to_string()),
+            ..Default::default()
+        };
+        let raw = props.encode();
+        // Property length prefix (varint), then identifier 0x1B, length, payload.
+        let payload_len = 25; // len("broker42.example.com:1883")
+        assert_eq!(raw[0], (1 + 2 + payload_len) as u8);
+        assert_eq!(raw[1], 0x1B);
+
+        let mut cur = Cursor::new(&raw[..]);
+        let decoded = Mqtt5Properties::decode(&mut cur).unwrap();
+        assert_eq!(
+            decoded.server_reference.as_deref(),
+            Some("broker42.example.com:1883")
+        );
+    }
+
+    #[test]
+    fn test_mqtt_v5_maximum_qos_and_retain_available_roundtrip() {
+        let props = Mqtt5Properties {
+            maximum_qos: Some(1),
+            retain_available: Some(0),
+            ..Default::default()
+        };
+        let raw = props.encode();
+        let mut cur = Cursor::new(&raw[..]);
+        let decoded = Mqtt5Properties::decode(&mut cur).unwrap();
+        assert_eq!(decoded.maximum_qos, Some(1));
+        assert_eq!(decoded.retain_available, Some(0));
+    }
+
+    #[test]
+    fn test_properties_is_empty_covers_all_fields() {
+        let mut props = Mqtt5Properties::default();
+        assert!(props.is_empty());
+        // Each of these fields alone must make the set non-empty so packets
+        // carrying only them are not dropped during encoding.
+        props.maximum_qos = Some(2);
+        assert!(!props.is_empty());
+        props.maximum_qos = None;
+        props.retain_available = Some(1);
+        assert!(!props.is_empty());
+        props.retain_available = None;
+        props.will_delay_interval = Some(10);
+        assert!(!props.is_empty());
+        props.will_delay_interval = None;
+        props.maximum_packet_size = Some(1024);
+        assert!(!props.is_empty());
+        props.maximum_packet_size = None;
+        assert!(props.is_empty());
     }
 }
